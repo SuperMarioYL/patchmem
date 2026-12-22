@@ -122,6 +122,8 @@ patchmem diff tests/fixtures/sample_session.jsonl --control control.jsonl --patc
 
 已有外部回放结果时，用 `--control` / `--patched` 直接比较两个 arm（可加 `--patch-md` 显示补丁头），无需把文件放进 `~/.patchmem/runs/<session>/`。
 
+编辑时请替换模板中的占位说明与正文：未改动或仍含占位内容的缓冲区会被拒绝，不会写出 `patch.md`。补丁文件或编辑器缓冲区不是 UTF-8 时会给出明确错误，编辑器缓冲区保留在临时路径以便恢复。`diff` 要求两条 arm 都包含可解析的 assistant 消息；空文件、只有损坏行或非 UTF-8 内容会直接报错，而不是给出“没有变化”的结论。显式传入的会话路径不存在时也会报错，不会转而匹配 `~/.claude/projects` 中的其他会话。
+
 ## 配置
 
 PATCHMEM_PROJECTS_DIR 指定轨迹查找目录，PATCHMEM_RUNS_DIR 指定已有比较结果目录，$EDITOR 控制交互式补丁编辑。runtime 与 hosted 设置描述未来回放适配器，不代表已有回放服务。

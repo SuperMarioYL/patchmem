@@ -2,9 +2,9 @@
 
 Per the m2 spec, the runner that spawns the patched + control arms is a
 pluggable adapter behind ``config.py`` so the exact resume command is
-configurable, not hardcoded. v0.1 ships a default Claude Code adapter
-declared here but not executed (resume is m2); the config surface is real so
-m2 only fills in the spawn, not the shape.
+configurable, not hardcoded. This release ships a default Claude Code adapter
+declared here but not executed (resume is still m2); the config surface is
+real so m2 only fills in the spawn, not the shape.
 
 Resolution order (first non-empty wins):
     1. ``$PATCHMEM_RUNTIME`` env var (``claude`` | ``claude-code``).
@@ -12,8 +12,8 @@ Resolution order (first non-empty wins):
     3. default ``claude-code``.
 
 The adapter is selected by name; each adapter contributes a ``resume_argv``
-template PatchMem interpolates the session id + resume-point into. v0.1 does
-not invoke it — ``runner.run_resume`` is the m2 stub.
+template PatchMem interpolates the session id + resume-point into. The
+adapter is not invoked yet — ``runner.run_resume`` is the m2 stub.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ class ConfigError(RuntimeError):
 
 @dataclass
 class RuntimeAdapter:
-    """A declarative runtime adapter — v0.1 ships the shape, m2 fills spawn."""
+    """A declarative runtime adapter — the spawn is filled in by m2."""
 
     name: str
     resume_cmd: list[str]
@@ -72,7 +72,7 @@ _ADAPTERS: dict[str, RuntimeAdapter] = {
         resume_continue_flag="--continue",
         print_flag="-p",
     ),
-    # Stub for post-v0.1 runtimes — herdr / waku land in v0.2+.
+    # Stub for future runtimes — herdr / waku support is still on the roadmap.
     "herdr": RuntimeAdapter(
         name="herdr",
         resume_cmd=["herdr"],

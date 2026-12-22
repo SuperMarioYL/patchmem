@@ -11,10 +11,10 @@ Per the mvp_plan §5 m2 spec:
 The runner is a pluggable adapter behind ``config.py`` so the exact resume
 command is configurable, not hardcoded.
 
-v0.1 ships the SHAPE of the runner (the adapter selection, the runs-dir
-layout, the two-arm contract) but ``run_resume`` raises ``RunnerStub`` so
-the m1 build is honest: resume is m2 scope. The CLI ``resume`` command
-calls this and surfaces the message to the operator.
+This release ships the SHAPE of the runner (the adapter selection, the
+runs-dir layout, the two-arm contract) but ``run_resume`` raises
+``RunnerStub`` so the build is honest: resume is still m2 scope. The CLI
+``resume`` command calls this and surfaces the message to the operator.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from .models import Patch
 
 
 class RunnerStub(RuntimeError):
-    """Raised by run_resume in v0.1 — resume lands in m2."""
+    """Raised by run_resume until resume is implemented (m2)."""
 
 
 @dataclass
@@ -64,17 +64,17 @@ def run_resume(
 ) -> ResumeResult:  # pragma: no cover - m2 scope
     """Spawn the patched + control arms via the configured runtime adapter.
 
-    v0.1: NOT implemented — raises ``RunnerStub``. m2 fills the spawn:
+    Not implemented — raises ``RunnerStub``. m2 fills the spawn:
     apply the patch to a transcript copy, run the runtime's resume for both
     arms through ``cfg.adapter()``, capture each arm's transcript suffix,
     write to ``<runs_dir>/{control,patched}.jsonl``.
 
-    The hosted stub (``--hosted``) points at the v0.3 managed replay-farm
+    The hosted stub (``--hosted``) points at the future managed replay-farm
     that returns the same two arms in seconds instead of a local re-run.
     """
     raise RunnerStub(
-        "patchmem resume lands in milestone m2. v0.1 ships the adapter "
-        "shape (config.py) + the influence-diff primitive (influence_diff.py) "
-        "so the only missing piece is the runtime spawn. Track m2 on the "
-        "roadmap."
+        "patchmem resume lands in milestone m2. The adapter shape "
+        "(config.py) + the influence-diff primitive (influence_diff.py) are "
+        "in place, so the only missing piece is the runtime spawn. Track m2 "
+        "on the roadmap."
     )

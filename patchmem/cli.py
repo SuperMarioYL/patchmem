@@ -1,16 +1,16 @@
 """patchmem CLI — the operator surface.
 
 Commands:
-    view <session>     m1 — render the decision tree + working memory.
-    edit <session>     m1 — open $EDITOR, author a patch, write patch.md.
-    resume <session>   m2 — spawn patched + control arms (STUB in v0.1).
-    diff <session>     m3 — print the before/after influence tree.
+    view <session>     render the decision tree + working memory.
+    edit <session>     open $EDITOR, author a patch, write patch.md.
+    resume <session>   spawn patched + control arms (STUB — m2 not implemented).
+    diff <session>     print the before/after influence tree.
 
-v0.1 fully implements ``view`` and ``edit``. ``resume`` is a clear m2 stub.
-``diff`` runs the real ``influence_diff`` primitive when m2's two-arm
-replay output exists under ``~/.patchmem/runs/<session>/``; otherwise it
-explains m2 must run first. The hosted stub (``--hosted``) points at the
-v0.3 managed replay-farm.
+``view`` and ``edit`` are fully implemented. ``resume`` is a clear m2 stub.
+``diff`` runs the real ``influence_diff`` primitive when replay output exists
+under ``~/.patchmem/runs/<session>/`` or is passed explicitly via
+``--control`` / ``--patched``; otherwise it explains that replay arms are
+needed. The hosted stub (``--hosted``) points at a future managed replay-farm.
 """
 
 from __future__ import annotations
@@ -98,7 +98,7 @@ def edit(
     )
     console.print(
         "[dim]next:[/dim] patchmem resume "
-        f"{_session_id_from_path(path)} --patch {out}  [italic](m2 — stub in v0.1)[/italic]"
+        f"{_session_id_from_path(path)} --patch {out}  [italic](m2 — stub)[/italic]"
     )
 
 
@@ -107,11 +107,11 @@ def resume(
     session: str = typer.Argument(..., help="Session id / prefix / path."),
     patch: Path = typer.Option(..., "--patch", "-p", help="Patch file from `patchmem edit`."),
     hosted: bool = typer.Option(
-        False, "--hosted", help="Use the managed replay-farm (v0.3 stub)."
+        False, "--hosted", help="Use the managed replay-farm (future stub)."
     ),
 ) -> None:
-    """m2 — spawn patched + control arms via the runtime adapter (STUB in v0.1)."""
-    # Local import keeps the m2 surface isolated in v0.1.
+    """m2 — spawn patched + control arms via the runtime adapter (STUB)."""
+    # Local import keeps the m2 surface isolated.
     from .runner import RunnerStub, run_resume
 
     try:
@@ -126,10 +126,10 @@ def resume(
         raise typer.Exit(code=1)
     if hosted:
         console.print(
-            "[magenta]--hosted[/magenta]: the managed replay-farm lands in the v0.3 "
+            "[magenta]--hosted[/magenta]: the managed replay-farm is a future "
             "paid tier — it runs the patched + control ablation in parallel on "
             "PatchMem infra and returns the diff in seconds. The local "
-            "command surface is identical. [italic]stub in v0.1.[/italic]"
+            "command surface is identical. [italic]stub.[/italic]"
         )
     try:
         run_resume(path, _session_id_from_path(path), patch_obj, cfg, patch)
@@ -143,7 +143,7 @@ def resume(
 @app.command()
 def diff(
     session: str = typer.Argument(..., help="Session id / prefix / path."),
-    hosted: bool = typer.Option(False, "--hosted", help="v0.3 managed replay-farm stub."),
+    hosted: bool = typer.Option(False, "--hosted", help="Future managed replay-farm stub."),
     control: Path = typer.Option(
         None,
         "--control",
@@ -177,8 +177,8 @@ def diff(
 
     if hosted:
         console.print(
-            "[magenta]--hosted[/magenta]: managed replay-farm diff (v0.3 paid tier). "
-            "Same primitive, compute off your laptop. [italic]stub in v0.1.[/italic]"
+            "[magenta]--hosted[/magenta]: managed replay-farm diff (future paid tier). "
+            "Same primitive, compute off your laptop. [italic]stub.[/italic]"
         )
         # The hosted stub returns no diff; do not report success.
         raise typer.Exit(code=1)
@@ -214,7 +214,7 @@ def diff(
                 f"[yellow]m2 not yet run[/yellow] — no replayed arms at\n"
                 f"  {control_path}\n  {patched_path}\n"
                 f"run [bold]patchmem resume {sid} --patch patch.md[/bold] first "
-                "(m2 — stub in v0.1), or pass an explicit "
+                "(m2 — stub), or pass an explicit "
                 "[bold]--control[/bold] / [bold]--patched[/bold] pair.\n\n"
                 "[dim]the influence-diff primitive itself is implemented "
                 "(influence_diff.py); it needs two replayed transcripts.[/dim]"

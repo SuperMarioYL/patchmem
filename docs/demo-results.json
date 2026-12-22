@@ -1,6 +1,7 @@
 {
   "schema": 1,
-  "source_revision": "e1c9ee76246c462ba2cbafa7bf7de332aa7339e5",
+  "version": "0.5.0",
+  "source_revision": "c98a6719f20d45db234be77cc6477cb4bc6e0916",
   "scope": "Structural diff of two explicit synthetic decision lists, one altered tool and one added tool. No resumed agent, replay ablation or causal effect is measured.",
   "steps": [
     {

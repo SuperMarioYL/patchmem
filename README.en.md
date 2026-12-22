@@ -122,6 +122,8 @@ patchmem diff tests/fixtures/sample_session.jsonl --control control.jsonl --patc
 
 When you already have replay output, compare the two arms directly with `--control` / `--patched` (optionally `--patch-md` for the header) instead of placing files under `~/.patchmem/runs/<session>/`.
 
+When editing, replace the scaffold's placeholder rationale and body: an unchanged or placeholder buffer is rejected instead of writing `patch.md`. A non-UTF-8 patch file or editor buffer reports a clear error, and the editor buffer is kept at its temporary path for recovery. `diff` requires parseable assistant messages in both arms; an empty file, only corrupt lines, or non-UTF-8 content is an error rather than a "nothing changed" verdict. A nonexistent explicit session path is also an error instead of falling back to another session under `~/.claude/projects`.
+
 ## Configuration
 
 PATCHMEM_PROJECTS_DIR selects transcript discovery, PATCHMEM_RUNS_DIR selects existing comparison outputs, and $EDITOR controls interactive patch authoring. Runtime and hosted settings describe future replay adapters; they do not enable an implemented replay service.
