@@ -35,8 +35,17 @@ def _preview(tu, kind: str) -> str:
 
 def _value_str(value: object, width: int = 48) -> str:
     """One-line, width-capped rendering of an input value."""
+    if value is None:
+        return "null"
     s = " ".join(str(value).split())
     return s if len(s) <= width else s[: width - 1] + "…"
+
+
+def _input_value_str(inp: dict, key: str) -> str:
+    """Render a key's value, distinguishing an absent key from null."""
+    if key not in inp:
+        return "(absent)"
+    return _value_str(inp[key])
 
 
 def _altered_lines(delta: DecisionDelta) -> list[str]:
@@ -65,8 +74,8 @@ def _altered_lines(delta: DecisionDelta) -> list[str]:
         ]
     lines: list[str] = []
     for k in keys:
-        lines.append(f"{k}: {_value_str(before.input.get(k))}")
-        lines.append(f"→ {k}: {_value_str(after.input.get(k))}")
+        lines.append(f"{k}: {_input_value_str(before.input, k)}")
+        lines.append(f"→ {k}: {_input_value_str(after.input, k)}")
     return lines
 
 

@@ -15,7 +15,6 @@ v0.3 managed replay-farm.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -165,9 +164,9 @@ def diff(
     default under ``~/.patchmem/runs/<session>/``, or over an explicit
     ``--control`` / ``--patched`` file pair from an external replay.
     """
-    from .influence_diff import compute_diff
+    from .influence_diff import compute_diff, parse_arm_lines
+    from .models import Patch, TextBlock
     from .render_diff import render_diff
-    from .models import Patch, TextBlock, ToolUse
 
     try:
         cfg, path, messages = _resolve(session)
@@ -223,51 +222,39 @@ def diff(
             # No diff was produced; exit non-zero.
             raise typer.Exit(code=1)
 
-    def _decisions(p: Path) -> list[ToolUse]:
-        out: list[ToolUse] = []
-        # errors="replace": one stray invalid byte degrades that line's text
-        # instead of UnicodeDecodeError-crashing the whole diff.
-        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(obj, dict):
-                # Replay arms are runtime-produced suffixes; like the
-                # JSONDecodeError skip above, corrupt lines are skipped and
-                # the diff is computed from the decisions that parsed.
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message")
-            if not isinstance(msg, dict):
-                continue
-            for b in msg.get("content", []) or []:
-                if isinstance(b, dict) and b.get("type") == "tool_use":
-                    out.append(
-                        ToolUse(
-                            id=b.get("id", ""),
-                            name=b.get("name", ""),
-                            input=b.get("input", {}) or {},
-                        )
-                    )
-        return out
+    def _load_arm(p: Path):
+        try:
+            text = p.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            err_console.print(
+                f"[red]error:[/red] arm file is not valid UTF-8: {p} "
+                f"(byte 0x{exc.object[exc.start]:02x} at offset {exc.start})"
+            )
+            raise typer.Exit(code=1)
+        return parse_arm_lines(text.splitlines())
 
-    control_decisions = _decisions(control_path)
-    patched_decisions = _decisions(patched_path)
-    if not control_decisions and not patched_decisions:
+    control_arm = _load_arm(control_path)
+    patched_arm = _load_arm(patched_path)
+    missing_arms = [
+        (label, path)
+        for label, path, arm in (
+            ("control", control_path, control_arm),
+            ("patched", patched_path, patched_arm),
+        )
+        if not arm.saw_assistant
+    ]
+    if missing_arms:
         # Empty/wholly corrupt arms are missing evidence, not evidence that
         # the patch did nothing. Rendering "patch was inert" here would turn
         # a replay failure into a false structural verdict.
         err_console.print(
-            "[red]error:[/red] no tool_use decisions in either arm — "
-            f"refusing to report an inert patch from empty evidence\n"
-            f"  control: {control_path}\n  patched: {patched_path}"
+            "[red]error:[/red] no tool_use decisions — no parseable assistant "
+            "messages in arm(s): "
+            + ", ".join(f"{label} ({path})" for label, path in missing_arms)
         )
         raise typer.Exit(code=1)
+    control_decisions = control_arm.decisions
+    patched_decisions = patched_arm.decisions
 
     patch_obj = Patch(
         anchor_uuid="",

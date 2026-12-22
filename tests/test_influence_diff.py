@@ -11,10 +11,16 @@ model attribution in, these tests fail.
 from __future__ import annotations
 
 import inspect
+import json
 
 import pytest
 
-from patchmem.influence_diff import compute_diff, diff_from_transcripts
+from patchmem.influence_diff import (
+    changed_input_keys,
+    compute_diff,
+    diff_from_transcripts,
+    parse_arm_lines,
+)
 from patchmem.models import (
     DecisionDelta,
     InfluenceDiff,
@@ -211,3 +217,59 @@ def test_diff_from_transcripts_on_jsonl_lines():
     d = diff_from_transcripts(_patch(), control_lines, patched_lines)
     assert {x.id for x in d.altered} == {"toolu_1"}
     assert {x.id for x in d.added} == {"toolu_2"}
+
+
+# --- v0.5.0 m14/m15: arm evidence and absent-vs-null input keys --------------
+
+
+def test_parse_arm_lines_reports_evidence():
+    text_only = json.dumps(
+        {
+            "type": "assistant",
+            "uuid": "m1",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
+        }
+    )
+    ev = parse_arm_lines([text_only])
+    assert ev.saw_assistant is True
+    assert ev.decisions == []
+    empty = parse_arm_lines(["123", '{"type":"system"}', "not json"])
+    assert empty.saw_assistant is False
+    assert empty.decisions == []
+
+
+def test_parse_arm_lines_skips_malformed_tool_use_block():
+    valid = json.dumps(
+        {
+            "type": "assistant",
+            "uuid": "m1",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}
+                ],
+            },
+        }
+    )
+    malformed = json.dumps(
+        {
+            "type": "assistant",
+            "uuid": "m2",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": None, "name": "Bash", "input": {}}
+                ],
+            },
+        }
+    )
+    ev = parse_arm_lines([valid, malformed])
+    assert ev.saw_assistant is True
+    assert [d.id for d in ev.decisions] == ["toolu_1"]
+
+
+def test_changed_input_keys_detects_null_added_key():
+    before = ToolUse(id="t1", name="Bash", input={"command": "ls"})
+    after = ToolUse(id="t1", name="Bash", input={"command": "ls", "timeout": None})
+    assert changed_input_keys(before, after) == ["timeout"]
+    assert changed_input_keys(after, before) == ["timeout"]

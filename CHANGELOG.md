@@ -4,6 +4,41 @@ All notable changes to PatchMem are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to semantic versioning.
 
+## [0.5.0] - 2026-12-23
+
+### Fixed
+
+- `patchmem diff` now rejects missing or unreadable replay-arm evidence with a
+  clean one-line `error:` instead of reporting a false `removed`/`altered`/inert
+  verdict. Both arms are read with strict UTF-8; an empty arm, an arm with only
+  corrupt/non-assistant lines, or an arm with invalid UTF-8 bytes names the arm
+  and exits 1. A valid text-only assistant arm remains genuine zero-decision
+  evidence (`patchmem/cli.py`, `patchmem/influence_diff.py`).
+- Altered diff rows now render a changed input key whose value is `null` or
+  absent, showing `(absent)` vs `null` instead of identical before/after
+  previews (`patchmem/influence_diff.py`, `patchmem/render_diff.py`).
+- `patchmem edit` turns a non-UTF-8 editor buffer into a clean `PatchError`
+  naming the temp file and byte offset, and preserves the authored buffer for
+  recovery instead of unlinking it (`patchmem/patch.py`).
+- A nonexistent or mistyped explicit session path now raises a clean
+  `TranscriptError` instead of silently resolving an unrelated session under
+  `~/.claude/projects`; the fallback search matches bare ids/prefixes only and
+  no longer accepts substring matches (`patchmem/transcript.py`).
+- `patchmem edit` rejects an unchanged or placeholder editor buffer instead of
+  writing a placeholder `patch.md` and reporting success (`patchmem/patch.py`).
+- Malformed `tool_use`/`text` block fields (`id: null`, `name: 1`,
+  `input: "ls"`, `text: null`) now raise a clean `TranscriptError` carrying
+  `path:lineno` for transcripts, and are skipped as corrupt lines in replay
+  arms instead of leaking a pydantic `ValidationError` traceback
+  (`patchmem/transcript.py`, `patchmem/cli.py`,
+  `patchmem/influence_diff.py`).
+
+### Changed
+
+- Version lockstep: `VERSION`, `pyproject.toml`, `patchmem.__version__`, the
+  CLI `--version` output, and `web/site.json` `meta.content_version` all
+  report 0.5.0 (`tests/test_version_lockstep.py`).
+
 ## [0.4.0] - 2026-11-19
 
 ### Added
@@ -106,6 +141,7 @@ Initial release.
   CLI `--version` output, and `web/site.json` `meta.content_version` all
   report 0.3.0 (`tests/test_version_lockstep.py`).
 
+[0.5.0]: https://github.com/SuperMarioYL/patchmem/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/SuperMarioYL/patchmem/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SuperMarioYL/patchmem/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/SuperMarioYL/patchmem/compare/v0.1.0...v0.2.0

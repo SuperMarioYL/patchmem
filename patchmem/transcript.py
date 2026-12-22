@@ -70,7 +70,7 @@ class Message:
         return "\n".join(b.text for b in self.text_blocks).strip()
 
 
-def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+def _iter_jsonl(path: Path) -> Iterator[tuple[int, dict[str, Any]]]:
     with path.open("r", encoding="utf-8") as fh:
         for lineno, line in enumerate(fh, 1):
             line = line.strip()
@@ -89,11 +89,17 @@ def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
                 raise TranscriptError(
                     f"{path}:{lineno}: line is not a JSON object"
                 )
-            yield obj
+            yield lineno, obj
 
 
 def _content_blocks(message: dict[str, Any]) -> tuple[list[TextBlock], list[ToolUse]]:
-    """Split an assistant/user message's content into text + tool_use blocks."""
+    """Split an assistant/user message's content into text + tool_use blocks.
+
+    Block field types are validated before model construction: missing keys
+    default to valid values, but a present wrong-typed field raises
+    ``TranscriptError`` instead of leaking pydantic's ValidationError. Arm
+    parsers catch that error and skip the corrupt line.
+    """
     texts: list[TextBlock] = []
     tools: list[ToolUse] = []
     content = message.get("content")
@@ -106,15 +112,29 @@ def _content_blocks(message: dict[str, Any]) -> tuple[list[TextBlock], list[Tool
                 continue
             btype = block.get("type")
             if btype == "text":
-                texts.append(TextBlock(text=block.get("text", "")))
-            elif btype == "tool_use":
-                tools.append(
-                    ToolUse(
-                        id=block.get("id", ""),
-                        name=block.get("name", ""),
-                        input=block.get("input", {}) or {},
+                text = block.get("text", "")
+                if not isinstance(text, str):
+                    raise TranscriptError(
+                        "malformed text block: 'text' must be a string"
                     )
-                )
+                texts.append(TextBlock(text=text))
+            elif btype == "tool_use":
+                tool_id = block.get("id", "")
+                name = block.get("name", "")
+                tool_input = block.get("input", {})
+                if not isinstance(tool_id, str):
+                    raise TranscriptError(
+                        "malformed tool_use block: 'id' must be a string"
+                    )
+                if not isinstance(name, str):
+                    raise TranscriptError(
+                        "malformed tool_use block: 'name' must be a string"
+                    )
+                if not isinstance(tool_input, dict):
+                    raise TranscriptError(
+                        "malformed tool_use block: 'input' must be an object"
+                    )
+                tools.append(ToolUse(id=tool_id, name=name, input=tool_input))
     return texts, tools
 
 
@@ -130,7 +150,7 @@ def parse_session(path: str | Path) -> list[Message]:
         raise TranscriptError(f"session file not found: {path}")
     messages: list[Message] = []
     try:
-        for obj in _iter_jsonl(path):
+        for lineno, obj in _iter_jsonl(path):
             mtype = obj.get("type")
             # Only user / assistant carry the message + content blocks we diff.
             if mtype not in ("user", "assistant"):
@@ -138,7 +158,10 @@ def parse_session(path: str | Path) -> list[Message]:
             msg = obj.get("message")
             if not isinstance(msg, dict):
                 continue
-            texts, tools = _content_blocks(msg)
+            try:
+                texts, tools = _content_blocks(msg)
+            except TranscriptError as exc:
+                raise TranscriptError(f"{path}:{lineno}: {exc}") from exc
             messages.append(
                 Message(
                     uuid=obj.get("uuid", ""),
@@ -193,19 +216,37 @@ def collect_wm_text(messages: list[Message]) -> list[tuple[str, str]]:
     return out
 
 
+def _is_path_like(ref: str) -> bool:
+    """True when ``ref`` names a filesystem path rather than a bare session id."""
+    if os.path.isabs(ref) or ref.startswith(("~", ".")):
+        return True
+    if os.sep in ref or (os.altsep and os.altsep in ref):
+        return True
+    # A .jsonl reference with a directory component is a path, not a bare
+    # session id/filename.
+    return ref.endswith(".jsonl") and os.path.basename(ref) != ref
+
+
 def find_session(session_ref: str, projects_dir: Path | None = None) -> Path:
     """Resolve a session id (or prefix) to a JSONL path.
 
     ``session_ref`` may be a full path, a bare session id, or a unique prefix
     of one. Searches ``projects_dir`` (default ``~/.claude/projects/*``).
+
+    An explicit path-like ref that does not exist is an error — it never falls
+    through to the projects_dir search (which could silently resolve an
+    unrelated session). Bare ids/prefixes match exact or prefix only.
     """
     projects_dir = projects_dir or DEFAULT_PROJECTS_DIR
-    ref = os.path.expanduser(str(session_ref))
+    raw_ref = str(session_ref)
+    ref = os.path.expanduser(raw_ref)
 
     # 1. Direct path.
     p = Path(ref)
     if p.exists() and p.is_file() and p.suffix == ".jsonl":
         return p
+    if _is_path_like(raw_ref) or _is_path_like(ref):
+        raise TranscriptError(f"session file not found: {session_ref}")
 
     # 2. Filename = <session-id>.jsonl anywhere under projects_dir.
     if not projects_dir.exists():
@@ -214,14 +255,14 @@ def find_session(session_ref: str, projects_dir: Path | None = None) -> Path:
         )
 
     candidates: list[Path] = []
-    # bare id or prefix — match against file stems.
+    # bare id or prefix — match exact or prefix against file stems.
     stem = p.stem if p.suffix == ".jsonl" else ref
     for root, _dirs, files in os.walk(projects_dir):
         for name in files:
             if not name.endswith(".jsonl"):
                 continue
             file_stem = name[: -len(".jsonl")]
-            if file_stem == stem or file_stem.startswith(stem) or stem in file_stem:
+            if file_stem == stem or file_stem.startswith(stem):
                 candidates.append(Path(root) / name)
 
     if not candidates:

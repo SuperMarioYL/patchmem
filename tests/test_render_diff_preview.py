@@ -85,3 +85,35 @@ def test_added_and_removed_rows_keep_existing_previews():
     out = _capture(compute_diff(_patch(), control, patched))
     assert "rm old" in out   # removed row preview
     assert "b.py" in out     # added row preview
+
+
+# --- v0.5.0 m15: altered rows must distinguish absent from null --------------
+
+
+def test_changed_input_keys_distinguishes_absent_from_null():
+    control = ToolUse(id="t1", name="Bash", input={"command": "ls"})
+    patched = ToolUse(id="t1", name="Bash", input={"command": "ls", "timeout": None})
+    assert changed_input_keys(control, patched) == ["timeout"]
+    assert changed_input_keys(patched, control) == ["timeout"]
+
+
+def test_altered_null_key_renders_absent_and_null():
+    control = [ToolUse(id="t1", name="Bash", input={"command": "ls"})]
+    patched = [
+        ToolUse(id="t1", name="Bash", input={"command": "ls", "timeout": None})
+    ]
+    out = _capture(compute_diff(_patch(), control, patched))
+    assert "timeout" in out
+    assert "(absent)" in out
+    assert "null" in out
+    # Not a pair of identical "Bash  ls" previews.
+    assert "Bash  ls" not in out
+
+
+def test_altered_nonnull_key_still_renders_before_and_after():
+    control = [ToolUse(id="t1", name="Bash", input={"command": "ls"})]
+    patched = [ToolUse(id="t1", name="Bash", input={"command": "ls", "timeout": 5})]
+    out = _capture(compute_diff(_patch(), control, patched))
+    assert "timeout" in out
+    assert "(absent)" in out
+    assert "5" in out

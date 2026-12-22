@@ -506,3 +506,201 @@ def test_edit_editor_false_writes_no_patch(tmp_path):
     assert "patch rejected:" in _flat(result.stderr)
     assert "exited with status" in _flat(result.stderr)
     assert not out.exists()
+
+
+# --- v0.5.0 m14: replay-arm evidence must be real ----------------------------
+
+
+def _text_assistant_line(uuid: str, text: str) -> str:
+    return json.dumps(
+        {
+            "type": "assistant",
+            "uuid": uuid,
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": text}],
+            },
+        }
+    )
+
+
+def _malformed_tool_use_line() -> str:
+    return json.dumps(
+        {
+            "type": "assistant",
+            "uuid": "m9",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": None, "name": "Bash", "input": {}}
+                ],
+            },
+        }
+    )
+
+
+def test_diff_rejects_empty_patched_arm(tmp_path):
+    home, runs = _sandbox(tmp_path)
+    (runs / "patched.jsonl").write_text("", encoding="utf-8")
+    result = _run_cli(["diff", SID], home)
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "patched" in _flat(result.stderr)
+    assert "patched.jsonl" in "".join(result.stderr.split())
+    assert "removed (1)" not in result.stdout
+    assert "patch was inert" not in result.stdout
+
+
+def test_diff_rejects_corrupt_patched_arm(tmp_path):
+    home, runs = _sandbox(tmp_path)
+    (runs / "patched.jsonl").write_text(
+        '123\n{"type":"system"}\n', encoding="utf-8"
+    )
+    result = _run_cli(["diff", SID], home)
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "patched" in _flat(result.stderr)
+    assert "patch was inert" not in result.stdout
+
+
+def test_diff_rejects_empty_control_arm_mirrored(tmp_path):
+    home, runs = _sandbox(tmp_path)
+    (runs / "control.jsonl").write_text("", encoding="utf-8")
+    result = _run_cli(["diff", SID], home)
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "control" in _flat(result.stderr)
+    assert "control.jsonl" in "".join(result.stderr.split())
+
+
+def test_diff_rejects_non_utf8_patched_arm(tmp_path):
+    home, runs = _sandbox(tmp_path)
+    gbk_line = json.dumps(
+        {
+            "type": "assistant",
+            "uuid": "m1",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "tool-1", "name": "Read",
+                     "input": {"path": "中文.yaml"}}
+                ],
+            },
+        },
+        ensure_ascii=False,
+    )
+    (runs / "patched.jsonl").write_bytes((gbk_line + "\n").encode("gbk"))
+    result = _run_cli(["diff", SID], home)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "not valid UTF-8" in _flat(result.stderr)
+    assert "patched.jsonl" in "".join(result.stderr.split())
+    assert "altered (1)" not in result.stdout
+    assert "UnicodeDecodeError" not in combined
+    assert "Traceback" not in combined
+
+
+def test_diff_rejects_wholly_corrupt_patched_arm(tmp_path):
+    home, runs = _sandbox(tmp_path)
+    (runs / "patched.jsonl").write_bytes(b"not json at all \xff\xfe\n")
+    result = _run_cli(["diff", SID], home)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "patched" in _flat(result.stderr)
+    assert "removed (1)" not in result.stdout
+    assert "UnicodeDecodeError" not in combined
+
+
+def test_diff_accepts_valid_text_only_arms_as_zero_decision_evidence(tmp_path):
+    home, runs = _sandbox(tmp_path)
+    text_arm = _text_assistant_line("m1", "just thinking") + "\n"
+    (runs / "control.jsonl").write_text(text_arm, encoding="utf-8")
+    (runs / "patched.jsonl").write_text(text_arm, encoding="utf-8")
+    result = _run_cli(["diff", SID], home)
+    assert result.returncode == 0
+    assert "patch was inert" in result.stdout
+
+
+# --- v0.5.0 m17: nonexistent explicit session path in CLI -------------------
+
+
+def test_view_missing_explicit_session_path_exits_cleanly(tmp_path):
+    home, _runs = _sandbox(tmp_path)
+    proj = home / ".claude" / "projects" / "proj"
+    fixture_text = FIXTURE.read_text(encoding="utf-8")
+    (proj / "abc123.jsonl").write_text(fixture_text, encoding="utf-8")
+    (proj / "abc.jsonl").write_text(fixture_text, encoding="utf-8")
+    result = _run_cli(["view", "/nonexistent/abc.jsonl"], home)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "session file not found" in _flat(result.stderr)
+    assert "/nonexistent/abc.jsonl" in "".join(result.stderr.split())
+    assert "session:" not in result.stdout
+    assert "Traceback" not in combined
+
+
+# --- v0.5.0 m19: malformed tool_use/text blocks through the CLI --------------
+
+
+def _malformed_session(home: Path) -> None:
+    bad = home / ".claude" / "projects" / "proj" / "badblock.jsonl"
+    bad.write_text(
+        json.dumps(
+            {
+                "type": "assistant",
+                "uuid": "a1",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "tool_use", "id": None, "name": "Bash", "input": {}}
+                    ],
+                },
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_view_malformed_tool_use_block_reports_clean_error(tmp_path):
+    home, _runs = _sandbox(tmp_path)
+    _malformed_session(home)
+    result = _run_cli(["view", "badblock"], home)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "badblock.jsonl:1" in _flat(result.stderr)
+    assert "malformed tool_use block" in _flat(result.stderr)
+    assert "ValidationError" not in combined
+    assert "Traceback" not in combined
+
+
+def test_edit_malformed_tool_use_block_reports_clean_error(tmp_path):
+    home, _runs = _sandbox(tmp_path)
+    _malformed_session(home)
+    out = tmp_path / "patch.md"
+    result = _run_cli(["edit", "badblock", "--out", str(out)], home, {"EDITOR": "cat"})
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert "malformed tool_use block" in _flat(result.stderr)
+    assert "ValidationError" not in combined
+    assert not out.exists()
+
+
+def test_diff_skips_arm_line_with_malformed_tool_use_block(tmp_path):
+    home, runs = _sandbox(tmp_path)
+    line = _arm_line("m1", "tool-1", "a.yaml")
+    (runs / "control.jsonl").write_text(line + "\n", encoding="utf-8")
+    (runs / "patched.jsonl").write_text(
+        line + "\n" + _malformed_tool_use_line() + "\n", encoding="utf-8"
+    )
+    result = _run_cli(["diff", SID], home)
+    combined = result.stdout + result.stderr
+    assert result.returncode == 0
+    assert "influence-diff" in result.stdout
+    assert "ValidationError" not in combined
+    assert "Traceback" not in combined

@@ -15,9 +15,18 @@ test on a fixture pair of transcripts proves the diff is structural.
 
 from __future__ import annotations
 
+import json
 from collections import OrderedDict
+from collections.abc import Iterable
+from dataclasses import dataclass
 
 from .models import DecisionDelta, InfluenceDiff, Patch, ToolUse
+from .transcript import TranscriptError, _content_blocks
+
+# Sentinel distinguishing an absent input key from a present key whose value
+# is None/null. A plain ``dict.get`` conflates the two and would hide an
+# added/removed null-valued argument from the altered-row renderer.
+_MISSING = object()
 
 
 def _index(decisions: list[ToolUse]) -> "OrderedDict[str, ToolUse]":
@@ -52,7 +61,8 @@ def changed_input_keys(before: ToolUse, after: ToolUse) -> list[str]:
     return [
         k
         for k in keys
-        if _normalise_input(before.input.get(k)) != _normalise_input(after.input.get(k))
+        if _normalise_input(before.input.get(k, _MISSING))
+        != _normalise_input(after.input.get(k, _MISSING))
     ]
 
 
@@ -103,6 +113,56 @@ def compute_diff(
     )
 
 
+@dataclass(frozen=True)
+class ArmEvidence:
+    """Parsed decisions from one replay arm plus whether it had real evidence.
+
+    ``saw_assistant`` is True when at least one parseable assistant message was
+    read. A valid text-only assistant message is genuine zero-decision
+    evidence; an empty file or one containing only corrupt/non-assistant lines
+    is missing evidence and must not be reported as a structural verdict.
+    """
+
+    decisions: list[ToolUse]
+    saw_assistant: bool
+
+
+def parse_arm_lines(lines: Iterable[str]) -> ArmEvidence:
+    """Parse one replayed arm's JSONL lines with the corrupt-line skip contract.
+
+    Stray invalid-JSON, non-object, non-assistant, and malformed-block lines
+    are skipped; they never crash the diff. Valid assistant messages are
+    counted as evidence even when they carry no ``tool_use`` blocks.
+    """
+    decisions: list[ToolUse] = []
+    saw_assistant = False
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            # Same corrupt-line contract as the CLI arm parser: a line that
+            # is valid JSON but not an object is skipped, not a crash.
+            continue
+        if obj.get("type") != "assistant":
+            continue
+        msg = obj.get("message")
+        if not isinstance(msg, dict):
+            continue
+        try:
+            _, tools = _content_blocks(msg)
+        except TranscriptError:
+            # A malformed tool_use/text block is a corrupt line: skip it.
+            continue
+        saw_assistant = True
+        decisions.extend(tools)
+    return ArmEvidence(decisions=decisions, saw_assistant=saw_assistant)
+
+
 def diff_from_transcripts(
     patch: Patch,
     control_lines: list[str],
@@ -113,39 +173,6 @@ def diff_from_transcripts(
     Lets the CLI ``patchmem diff`` and the unit test operate on fixture
     files without re-parsing by hand.
     """
-    from .transcript import parse_session, collect_decisions
-
-    # ``parse_session`` takes a path; here we accept raw lines, so write a
-    # tiny shim that reuses the same per-line parser.
-    import json
-    from .transcript import Message, _content_blocks  # type: ignore[attr-defined]
-
-    def _lines_to_decisions(lines: list[str]) -> list[ToolUse]:
-        out: list[ToolUse] = []
-        for line in lines:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(obj, dict):
-                # Same corrupt-line contract as the CLI arm parser: a line
-                # that is valid JSON but not an object is skipped, not a
-                # crash.
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message")
-            if not isinstance(msg, dict):
-                continue
-            _, tools = _content_blocks(msg)
-            out.extend(tools)
-        return out
-
-    return compute_diff(
-        patch,
-        _lines_to_decisions(control_lines),
-        _lines_to_decisions(patched_lines),
-    )
+    control = parse_arm_lines(control_lines)
+    patched = parse_arm_lines(patched_lines)
+    return compute_diff(patch, control.decisions, patched.decisions)
