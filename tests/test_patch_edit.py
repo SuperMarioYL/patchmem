@@ -15,6 +15,7 @@ These tests pin the fixed contracts for both.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -131,6 +132,9 @@ def test_author_patch_flow_preserves_markdown_through_editor(tmp_path, monkeypat
         "p = sys.argv[1]\n"
         "buf = open(p, encoding='utf-8').read()\n"
         "buf = buf.replace(\n"
+        "    '<one operator line — why this patch>',\n"
+        "    'correct the plan')\n"
+        "buf = buf.replace(\n"
         "    '<your corrected plan / scratchpad content here>',\n"
         "    '# Corrected Plan\\n\\n1. verify JWT is HS256\\n2. run make test')\n"
         "open(p, 'w', encoding='utf-8').write(buf)\n",
@@ -142,3 +146,118 @@ def test_author_patch_flow_preserves_markdown_through_editor(tmp_path, monkeypat
     assert patch.block.text == (
         "# Corrected Plan\n\n1. verify JWT is HS256\n2. run make test"
     )
+    assert patch.rationale == "correct the plan"
+
+
+# ---------- v0.5.0 m16: non-UTF-8 editor buffer ------------------------------
+
+
+def _write_script(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _kept_path(msg: str) -> Path:
+    """Extract the temp buffer path a PatchError reports as kept, and unlink it."""
+    kept = Path(re.search(r"kept at (\S+?)\)", msg).group(1))
+    kept.unlink(missing_ok=True)
+    return kept
+
+
+def test_open_editor_rejects_non_utf8_buffer_and_keeps_it(tmp_path, monkeypatch):
+    editor = _write_script(
+        tmp_path / "gbk_editor.py",
+        "import sys\n"
+        "p = sys.argv[1]\n"
+        "open(p, 'wb').write('rationale: 中文\\n---\\n正文\\n'.encode('gbk'))\n",
+    )
+    monkeypatch.setenv("EDITOR", f"{sys.executable} {editor}")
+    with pytest.raises(PatchError) as excinfo:
+        open_editor("initial buffer")
+    msg = str(excinfo.value)
+    assert "not valid UTF-8" in msg
+    assert re.search(r"byte 0x[0-9a-f]{2} at offset \d+", msg)
+    kept = Path(re.search(r"buffer (\S+) is not valid UTF-8", msg).group(1))
+    try:
+        assert kept.exists()
+        assert kept.read_bytes() == "rationale: 中文\n---\n正文\n".encode("gbk")
+    finally:
+        kept.unlink(missing_ok=True)
+
+
+def test_author_patch_non_utf8_buffer_raises_clean_patcherror(tmp_path, monkeypatch):
+    editor = _write_script(
+        tmp_path / "gbk_editor.py",
+        "import sys\n"
+        "p = sys.argv[1]\n"
+        "open(p, 'wb').write('rationale: 中文\\n---\\n正文\\n'.encode('gbk'))\n",
+    )
+    monkeypatch.setenv("EDITOR", f"{sys.executable} {editor}")
+    messages = parse_session(FIXTURE)
+    with pytest.raises(PatchError, match="not valid UTF-8"):
+        author_patch(messages)
+
+
+# ---------- v0.5.0 m18: unchanged / placeholder buffer -----------------------
+
+
+def test_author_patch_rejects_unchanged_buffer(monkeypatch):
+    monkeypatch.setenv("EDITOR", "cat")
+    messages = parse_session(FIXTURE)
+    with pytest.raises(PatchError, match="unchanged"):
+        author_patch(messages)
+
+
+def test_author_patch_rejects_placeholder_rationale(tmp_path, monkeypatch):
+    editor = _write_script(
+        tmp_path / "body_only_editor.py",
+        "import sys\n"
+        "p = sys.argv[1]\n"
+        "buf = open(p, encoding='utf-8').read()\n"
+        "buf = buf.replace(\n"
+        "    '<your corrected plan / scratchpad content here>',\n"
+        "    '# Corrected Plan\\n\\n1. verify JWT is HS256')\n"
+        "open(p, 'w', encoding='utf-8').write(buf)\n",
+    )
+    monkeypatch.setenv("EDITOR", f"{sys.executable} {editor}")
+    messages = parse_session(FIXTURE)
+    with pytest.raises(PatchError, match="rationale") as excinfo:
+        author_patch(messages)
+    _kept_path(str(excinfo.value))
+
+
+def test_author_patch_rejects_placeholder_body(tmp_path, monkeypatch):
+    editor = _write_script(
+        tmp_path / "rationale_only_editor.py",
+        "import sys\n"
+        "p = sys.argv[1]\n"
+        "buf = open(p, encoding='utf-8').read()\n"
+        "buf = buf.replace(\n"
+        "    '<one operator line — why this patch>',\n"
+        "    'correct the plan')\n"
+        "open(p, 'w', encoding='utf-8').write(buf)\n",
+    )
+    monkeypatch.setenv("EDITOR", f"{sys.executable} {editor}")
+    messages = parse_session(FIXTURE)
+    with pytest.raises(PatchError, match="placeholder") as excinfo:
+        author_patch(messages)
+    _kept_path(str(excinfo.value))
+
+
+def test_author_patch_malformed_markers_keeps_buffer_and_reports_path(
+    tmp_path, monkeypatch
+):
+    editor = _write_script(
+        tmp_path / "broken_editor.py",
+        "import sys\n"
+        "p = sys.argv[1]\n"
+        "open(p, 'w', encoding='utf-8').write('no markers here')\n",
+    )
+    monkeypatch.setenv("EDITOR", f"{sys.executable} {editor}")
+    messages = parse_session(FIXTURE)
+    with pytest.raises(PatchError) as excinfo:
+        author_patch(messages)
+    msg = str(excinfo.value)
+    assert "could not find" in msg
+    assert "editor buffer kept at" in msg
+    _kept_path(msg)

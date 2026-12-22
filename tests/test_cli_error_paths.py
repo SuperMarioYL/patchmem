@@ -67,8 +67,12 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _run_cli(args: list[str], home: Path) -> subprocess.CompletedProcess[str]:
+def _run_cli(
+    args: list[str], home: Path, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "HOME": str(home)}
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-m", "patchmem.cli", *args],
         capture_output=True,
@@ -410,3 +414,95 @@ def test_diff_explicit_patch_md_renders_header(tmp_path):
     )
     assert result.returncode == 0
     assert "explicit arms note" in _flat(result.stdout)
+
+
+# --- v0.5.0 m16: non-UTF-8 editor buffer -------------------------------------
+
+
+def _scripted_editor(tmp_path: Path, body: str) -> Path:
+    editor = tmp_path / "scripted_editor.py"
+    editor.write_text(body, encoding="utf-8")
+    return editor
+
+
+def test_edit_gbk_editor_buffer_reports_clean_error(tmp_path):
+    home, _runs = _sandbox(tmp_path)
+    editor = _scripted_editor(
+        tmp_path,
+        "import sys\n"
+        "p = sys.argv[1]\n"
+        "open(p, 'wb').write('rationale: 中文\\n---\\n正文\\n'.encode('gbk'))\n",
+    )
+    tmpdir = tmp_path / "tmp"
+    tmpdir.mkdir()
+    out = tmp_path / "patch_gbk.md"
+    result = _run_cli(
+        ["edit", SID, "--out", str(out)],
+        home,
+        {
+            "EDITOR": f"{sys.executable} {editor}",
+            "TMPDIR": str(tmpdir),
+        },
+    )
+    combined = result.stdout + result.stderr
+    assert result.returncode == 1
+    assert "patch rejected:" in _flat(result.stderr)
+    assert "not valid UTF-8" in _flat(result.stderr)
+    assert "byte 0x" in _flat(result.stderr)
+    assert "offset" in _flat(result.stderr)
+    assert "UnicodeDecodeError" not in combined
+    assert "Traceback" not in combined
+    assert not out.exists()
+    # The authored buffer is kept (not unlinked) so the operator can recover it.
+    kept = list(tmpdir.glob("*.patch.md"))
+    assert len(kept) == 1
+    assert kept[0].read_bytes() == "rationale: 中文\n---\n正文\n".encode("gbk")
+
+
+# --- v0.5.0 m18: unchanged / placeholder editor buffer -----------------------
+
+
+def test_edit_unchanged_buffer_is_rejected(tmp_path):
+    home, _runs = _sandbox(tmp_path)
+    out = tmp_path / "patch.md"
+    result = _run_cli(["edit", SID, "--out", str(out)], home, {"EDITOR": "cat"})
+    assert result.returncode == 1
+    assert "patch rejected:" in _flat(result.stderr)
+    assert "unchanged" in _flat(result.stderr)
+    assert not out.exists()
+
+
+def test_edit_authored_buffer_writes_patch_md(tmp_path):
+    home, _runs = _sandbox(tmp_path)
+    editor = _scripted_editor(
+        tmp_path,
+        "import sys\n"
+        "p = sys.argv[1]\n"
+        "buf = open(p, encoding='utf-8').read()\n"
+        "buf = buf.replace('<one operator line — why this patch>',"
+        " 'tighten the plan')\n"
+        "buf = buf.replace('<your corrected plan / scratchpad content here>',"
+        " '# Plan\\n\\n1. run tests')\n"
+        "open(p, 'w', encoding='utf-8').write(buf)\n",
+    )
+    out = tmp_path / "patch.md"
+    result = _run_cli(
+        ["edit", SID, "--out", str(out)],
+        home,
+        {"EDITOR": f"{sys.executable} {editor}"},
+    )
+    assert result.returncode == 0
+    assert "patch written:" in _flat(result.stdout)
+    text = out.read_text(encoding="utf-8")
+    assert "rationale: tighten the plan" in text
+    assert "# Plan" in text
+
+
+def test_edit_editor_false_writes_no_patch(tmp_path):
+    home, _runs = _sandbox(tmp_path)
+    out = tmp_path / "patch.md"
+    result = _run_cli(["edit", SID, "--out", str(out)], home, {"EDITOR": "false"})
+    assert result.returncode == 1
+    assert "patch rejected:" in _flat(result.stderr)
+    assert "exited with status" in _flat(result.stderr)
+    assert not out.exists()

@@ -34,6 +34,9 @@ from .transcript import Message, message_uuids
 PATCH_HEADER = "anchor_uuid"
 PATCH_RATIONALE = "rationale"
 
+_PLACEHOLDER_RATIONALE = "<one operator line — why this patch>"
+_PLACEHOLDER_BODY = "<your corrected plan / scratchpad content here>"
+
 
 class PatchError(RuntimeError):
     """Raised when an operator-authored patch is malformed or unverifiable."""
@@ -92,9 +95,9 @@ def prefill_buffer(messages: list[Message], anchor_hint: str | None = None) -> s
         f"{wm_block}\n"
         f"--- patch ---\n"
         f"anchor_uuid: {suggestion}\n"
-        f"rationale: <one operator line — why this patch>\n"
+        f"rationale: {_PLACEHOLDER_RATIONALE}\n"
         f"---\n"
-        f"<your corrected plan / scratchpad content here>\n"
+        f"{_PLACEHOLDER_BODY}\n"
         f"--- end ---\n"
     )
 
@@ -159,14 +162,25 @@ def verify_anchor(anchor_uuid: str, messages: list[Message]) -> None:
         raise PatchError(f"anchor_uuid '{anchor_uuid}' is not in this session.{hint}")
 
 
-def open_editor(initial: str) -> str:
-    """Spawn ``$EDITOR`` on a temp file, return the saved contents.
+def _unlink(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _run_editor(initial: str) -> tuple[str, str]:
+    """Write ``initial`` to a temp buffer, run ``$EDITOR``, return (path, text).
 
     The editor may carry flags (``code --wait``, ``vim -f``, …), so the
     command is split with ``shlex.split`` — passing the whole string as one
     argv element would make any flagged editor unlaunchable. An editor that
     cannot be spawned or exits non-zero raises ``PatchError`` so the CLI
     reports a clean one-line error instead of a traceback.
+
+    The temp buffer is left on disk for the caller to remove on success. When
+    the saved buffer is not valid UTF-8 the buffer is kept (its path is named
+    in the ``PatchError``) so the operator's authored bytes stay recoverable.
     """
     editor = _default_editor()
     with tempfile.NamedTemporaryFile(
@@ -175,34 +189,73 @@ def open_editor(initial: str) -> str:
         fh.write(initial)
         path = fh.name
     try:
-        try:
-            argv = shlex.split(editor) + [path]
-        except ValueError as exc:
-            raise PatchError(f"could not parse editor {editor!r}: {exc}") from exc
-        try:
-            subprocess.run(argv, check=True)
-        except OSError as exc:
-            raise PatchError(f"could not launch editor {editor!r}: {exc}") from exc
-        except subprocess.CalledProcessError as exc:
-            raise PatchError(
-                f"editor {editor!r} exited with status {exc.returncode} — "
-                "patch not saved."
-            ) from exc
-        with open(path, "r", encoding="utf-8") as fh:
-            return fh.read()
-    finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        argv = shlex.split(editor) + [path]
+    except ValueError as exc:
+        _unlink(path)
+        raise PatchError(f"could not parse editor {editor!r}: {exc}") from exc
+    try:
+        subprocess.run(argv, check=True)
+    except OSError as exc:
+        _unlink(path)
+        raise PatchError(f"could not launch editor {editor!r}: {exc}") from exc
+    except subprocess.CalledProcessError as exc:
+        _unlink(path)
+        raise PatchError(
+            f"editor {editor!r} exited with status {exc.returncode} — "
+            "patch not saved."
+        ) from exc
+    try:
+        return path, Path(path).read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        # Editors in the local legacy encoding (GBK/GB18030 etc.) save
+        # non-UTF-8 bytes; report a clean PatchError naming the kept buffer
+        # instead of leaking a UnicodeDecodeError traceback.
+        raise PatchError(
+            f"editor buffer {path} is not valid UTF-8 "
+            f"(byte 0x{exc.object[exc.start]:02x} at offset {exc.start}) — "
+            "buffer kept for recovery."
+        ) from exc
+
+
+def open_editor(initial: str) -> str:
+    """Spawn ``$EDITOR`` on a temp file, return the saved contents."""
+    path, text = _run_editor(initial)
+    _unlink(path)
+    return text
 
 
 def author_patch(messages: list[Message], anchor_hint: str | None = None) -> Patch:
-    """Run the m1 edit flow: editor → parse → verify → return a Patch."""
+    """Run the m1 edit flow: editor → parse → verify → return a Patch.
+
+    An unchanged buffer (e.g. ``EDITOR=cat`` or an aborted editor) or one that
+    still carries the prefill placeholders is rejected so an aborted edit can
+    never write a placeholder ``patch.md`` and report success. When parsing or
+    anchor verification fails the temp buffer is kept and its path is included
+    in the error so the authored text stays recoverable.
+    """
     initial = prefill_buffer(messages, anchor_hint)
-    buf = open_editor(initial)
-    parsed = parse_buffer(buf)
-    verify_anchor(parsed.anchor_uuid, messages)
+    path, buf = _run_editor(initial)
+    if buf == initial:
+        # Nothing was authored (aborted edit, EDITOR=cat, non-waiting GUI
+        # editor). Reject instead of writing a placeholder patch.md.
+        _unlink(path)
+        raise PatchError(
+            "editor buffer unchanged — nothing authored; patch not saved."
+        )
+    try:
+        parsed = parse_buffer(buf)
+        if parsed.rationale == _PLACEHOLDER_RATIONALE:
+            raise PatchError(
+                "rationale is still the placeholder — write a one-line rationale."
+            )
+        if parsed.block_text == _PLACEHOLDER_BODY:
+            raise PatchError(
+                "patch block is still the placeholder — write the new WM content."
+            )
+        verify_anchor(parsed.anchor_uuid, messages)
+    except PatchError as exc:
+        raise PatchError(f"{exc} (editor buffer kept at {path})") from exc
+    _unlink(path)
     return Patch(
         anchor_uuid=parsed.anchor_uuid,
         block=TextBlock(text=parsed.block_text),
